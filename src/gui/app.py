@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from typing import Callable
 
 from src.core.benchmark_runner import BitcaskBenchmarkRunner, FaultInjectionLab
 from src.core.bitcask_engine import BitcaskDB
@@ -33,6 +35,8 @@ class BitcaskStudioApp:
         self.config = load_config()
         self._busy = False
         self._fault_lab = FaultInjectionLab()
+        self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
+        self._poll_after_id: str | None = None
 
         self.root.title("Bitcask KV Storage Studio — Log-Structured Hash Engine")
         self.root.geometry("1400x860")
@@ -56,6 +60,29 @@ class BitcaskStudioApp:
             f"Loaded {rep.records_loaded:,} records across {rep.segments_scanned} segment(s) "
             f"({rep.hints_used} .hint fast-boot) in {rep.duration_ms:.2f} ms"
         )
+        self._schedule_ui_poll()
+
+    def _schedule_ui_poll(self) -> None:
+        """Schedule main-thread polling of the worker UI callback queue."""
+        try:
+            self._poll_after_id = self.root.after(20, self._poll_ui_queue)
+        except tk.TclError:
+            self._poll_after_id = None
+
+    def _poll_ui_queue(self) -> None:
+        """Drain callbacks posted by background worker threads on the Tk main thread."""
+        self.drain_ui_queue()
+        if not self.db.is_closed:
+            self._schedule_ui_poll()
+
+    def drain_ui_queue(self) -> None:
+        """Execute all currently queued UI callbacks on the main thread."""
+        while True:
+            try:
+                cb = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            cb()
 
     def _apply_window_icon(self) -> None:
         icon_path = get_asset_path("app_icon.ico")
@@ -291,7 +318,7 @@ class BitcaskStudioApp:
                     "user_id": i,
                     "version": 1,
                     "tier": "starter",
-                    "bio": f"Initial profile record #{i:02d} " + ("x" * 700),
+                    "bio": f"Initial profile record #{i:02d} " + ("x" * 1200),
                 }
             )
             self.db.put(f"user:{i:02d}", payload)
@@ -303,7 +330,7 @@ class BitcaskStudioApp:
                         "user_id": i,
                         "version": version,
                         "tier": "pro" if version == 3 else "plus",
-                        "bio": f"Updated v{version} profile #{i:02d} " + ("y" * 700),
+                        "bio": f"Updated v{version} profile #{i:02d} " + ("y" * 1200),
                     }
                 )
                 self.db.put(f"user:{i:02d}", payload)
@@ -328,9 +355,9 @@ class BitcaskStudioApp:
         def _worker() -> None:
             try:
                 cstats = CompactionEngine().compact(self.db)
-                self.root.after(0, lambda: self._on_compact_done(cstats, None))
+                self._ui_queue.put(lambda c=cstats: self._on_compact_done(c, None))
             except Exception as exc:
-                self.root.after(0, lambda: self._on_compact_done(None, exc))
+                self._ui_queue.put(lambda e=exc: self._on_compact_done(None, e))
 
         threading.Thread(target=_worker, daemon=True, name="bitcask-compact").start()
 
@@ -359,16 +386,16 @@ class BitcaskStudioApp:
         self._set_busy(True, f"Running {num_ops:,}-op throughput & latency benchmark suite...")
 
         def _progress(text: str) -> None:
-            self.root.after(0, lambda t=text: self.status_var.set(t))
+            self._ui_queue.put(lambda t=text: self.status_var.set(t))
 
         def _worker() -> None:
             try:
                 results = BitcaskBenchmarkRunner().run_suite(
                     self.db, num_ops=num_ops, progress_cb=_progress
                 )
-                self.root.after(0, lambda: self._on_benchmark_done(results, None))
+                self._ui_queue.put(lambda r=results: self._on_benchmark_done(r, None))
             except Exception as exc:
-                self.root.after(0, lambda: self._on_benchmark_done(None, exc))
+                self._ui_queue.put(lambda e=exc: self._on_benchmark_done(None, e))
 
         threading.Thread(target=_worker, daemon=True, name="bitcask-bench").start()
 
@@ -434,6 +461,12 @@ class BitcaskStudioApp:
         self.status_var.set(msg)
 
     def _on_close(self) -> None:
+        if self._poll_after_id is not None:
+            try:
+                self.root.after_cancel(self._poll_after_id)
+            except tk.TclError:
+                pass
+            self._poll_after_id = None
         try:
             self.db.close()
         finally:

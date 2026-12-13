@@ -16,16 +16,18 @@ from src.models.storage_models import BenchmarkResult, KeyDirEntry, SegmentInfo
 
 
 @pytest.fixture
-def tk_root() -> Iterator[tk.Tk]:
-    """Provide a hidden, cleanly destroyed Tk root with studio theme applied."""
-    root = tk.Tk()
-    root.withdraw()
-    apply_studio_theme(root)
+def tk_root(tk_session_root: tk.Tk) -> Iterator[tk.Toplevel]:
+    """Provide an isolated, cleanly destroyed Toplevel with studio theme applied."""
+    win = tk.Toplevel(tk_session_root)
+    win.withdraw()
     try:
-        yield root
+        yield win
     finally:
-        root.update_idletasks()
-        root.destroy()
+        win.update_idletasks()
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
 
 
 # ---------------------------------------------------------------------------

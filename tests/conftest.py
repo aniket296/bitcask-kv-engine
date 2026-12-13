@@ -3,11 +3,28 @@
 from __future__ import annotations
 
 from pathlib import Path
+import tkinter as tk
 from typing import Iterator
 
 import pytest
 
 from src.core.bitcask_engine import BitcaskDB
+from src.gui.styles import apply_studio_theme
+
+
+@pytest.fixture(scope="session")
+def tk_session_root() -> Iterator[tk.Tk]:
+    """Single session-scoped Tcl/Tk root for Windows Python 3.14 test stability."""
+    root = tk.Tk()
+    root.withdraw()
+    apply_studio_theme(root)
+    try:
+        yield root
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
 
 
 @pytest.fixture
